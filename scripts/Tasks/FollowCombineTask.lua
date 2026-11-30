@@ -113,8 +113,19 @@ function FollowCombineTask:update(dt)
         end
 
         local wrongChopperHeading = self.combine.ad.isChopper and (self.angleToCombineHeading > 90 and self.distanceToCombine < 30)
+        local combineRoot = self.combine.getRootVehicle ~= nil and self.combine:getRootVehicle() or self.combine
+        local manuallyControlled = AutoDrive:getIsEntered(combineRoot) and not (self.combine.getIsAIActive ~= nil and self.combine:getIsAIActive())
+        local combineStopped = (self.combine.lastSpeedReal or 0) <= 0.0004
+        -- Already beside a stopped player combine: hold for discharge instead of reversing away.
+        local holdForStandingUnload = manuallyControlled and combineStopped and (self.distanceToCombine or 999) < self.MIN_COMBINE_DISTANCE and (self.angleToCombineHeading or 999) < 35
 
         if (self.angleWrongTimer.elapsedTime > 15000) or wrongChopperHeading then
+            if holdForStandingUnload then
+                self.angleWrongTimer:timer(false)
+                self.vehicle.ad.specialDrivingModule:stopVehicle()
+                self.vehicle.ad.specialDrivingModule:update(dt)
+                return
+            end
             -- if stuck with harvester - try reverse
             if (g_updateLoopIndex  % 60 == 0) or self.loop5 == nil then
                 self.loop5 = true
@@ -139,9 +150,11 @@ function FollowCombineTask:update(dt)
             return
         end
 
-        if self.combine.ad.isHarvester and ((self.combineFillPercent > 90 and AutoDrive.getDistanceBetween(self.vehicle, self.combine) < self.MIN_COMBINE_DISTANCE) -- if to close -> reverse
-            or AutoDrive:getIsCPTurning(self.combine))
-            then
+        -- Almost-full + close normally means "back off, wait for standing unload" (AI/CP).
+        -- For a player-driven combine this aborts active unloading right at the pipe.
+        local cpTurn = AutoDrive:getIsCPTurning(self.combine)
+        local tooFullAndClose = self.combineFillPercent > 90 and AutoDrive.getDistanceBetween(self.vehicle, self.combine) < self.MIN_COMBINE_DISTANCE
+        if self.combine.ad.isHarvester and ((tooFullAndClose and not manuallyControlled) or cpTurn) then
             -- Stop chasing and wait for a normal unload call while standing
             FollowCombineTask.debugMsg(self.vehicle, "FollowCombineTask:update STATE_CHASING - to close to harvester -> reverse")
             local x, y, z = getWorldTranslation(self.vehicle.components[1].node)
@@ -454,8 +467,23 @@ function FollowCombineTask:reverse(dt)
 end
 
 function FollowCombineTask:followChasePoint(dt)
+    local angle = self:getAngleToChasePos()
+    local _, _, diffZ = worldToLocal(self.vehicle.components[1].node, self.chasePos.x, self.chasePos.y, self.chasePos.z)
+    local combineRoot = self.combine.getRootVehicle ~= nil and self.combine:getRootVehicle() or self.combine
+    local manuallyControlled = AutoDrive:getIsEntered(combineRoot) and not (self.combine.getIsAIActive ~= nil and self.combine:getIsAIActive())
+    local combineStopped = (self.combine.lastSpeedReal or 0) <= 0.0004
+    local holdForStandingUnload = manuallyControlled and combineStopped and (self.distanceToCombine or 999) < self.MIN_COMBINE_DISTANCE and (self.angleToCombineHeading or 999) < 35
+
+    -- Stationary player unload: if we overshot the chase point by a few cm, hold and keep discharging.
+    if holdForStandingUnload and (diffZ <= 0.5 or angle > 50) then
+        self.angleWrongTimer:timer(false)
+        self.vehicle.ad.specialDrivingModule:stopVehicle()
+        self.vehicle.ad.specialDrivingModule:update(dt)
+        return
+    end
+
     if self:shouldWaitForChasePos(dt) then
-        FollowCombineTask.debugMsg(self.vehicle, "FollowCombineTask:followChasePoint getAngleToChasePos %.0f -> stopVehicle", self:getAngleToChasePos())
+        FollowCombineTask.debugMsg(self.vehicle, "FollowCombineTask:followChasePoint getAngleToChasePos %.0f -> stopVehicle", angle)
         self.vehicle.ad.specialDrivingModule:stopVehicle()
         self.vehicle.ad.specialDrivingModule:update(dt)
     else

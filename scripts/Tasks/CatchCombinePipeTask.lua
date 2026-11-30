@@ -38,9 +38,16 @@ function CatchCombinePipeTask:setUp()
     CatchCombinePipeTask.debugMsg(self.vehicle, "CatchCombinePipeTask:setUp()")
     local angleToCombineHeading = self.vehicle.ad.modes[AutoDrive.MODE_UNLOAD]:getAngleToCombineHeading()
     local angleToCombine = self.vehicle.ad.modes[AutoDrive.MODE_UNLOAD]:getAngleToCombine()
+    local dist = AutoDrive.getDistanceBetween(self.vehicle, self.combine)
+    local combineRoot = self.combine.getRootVehicle ~= nil and self.combine:getRootVehicle() or self.combine
+    local manuallyControlled = AutoDrive:getIsEntered(combineRoot) and not (self.combine.getIsAIActive ~= nil and self.combine:getIsAIActive())
 
-    if angleToCombineHeading < 35 and angleToCombine < 90 and AutoDrive.getDistanceBetween(self.vehicle, self.combine) < 60
-        and not self.combine.ad.isFixedPipeChopper then
+    -- Player-driven only: when already beside the combine, angle-to-center is often ~90°,
+    -- so the strict <90 check forced a pointless pathfinder detour away from the pipe.
+    -- AI/CP keeps the original <90 early-finish until this is validated there too.
+    local headingOk = angleToCombineHeading < 35
+    local angleOk = angleToCombine < 90 or (manuallyControlled and dist < 20 and angleToCombine < 135)
+    if headingOk and angleOk and dist < 60 and not self.combine.ad.isFixedPipeChopper then
         self:finished()
     end
     self.trailers, _ = AutoDrive.getAllUnits(self.vehicle)
@@ -134,7 +141,8 @@ function CatchCombinePipeTask:update(dt)
                 local angleToCombine = self.vehicle.ad.modes[AutoDrive.MODE_UNLOAD]:getAngleToCombineHeading()
                 local isCorrectSide = self.vehicle.ad.modes[AutoDrive.MODE_UNLOAD]:isUnloaderOnCorrectSide()
 
-                if angleToCombine < 35 and AutoDrive.getDistanceBetween(self.vehicle, self.combine) < 80 and isCorrectSide then
+                local dist = AutoDrive.getDistanceBetween(self.vehicle, self.combine)
+                if angleToCombine < 35 and dist < 80 and isCorrectSide then
                     CatchCombinePipeTask.debugMsg(self.vehicle, "CatchCombinePipeTask:update - STATE_DRIVING -> STATE_FINISHED")
                     self.state = CatchCombinePipeTask.STATE_FINISHED
                     return
