@@ -6,13 +6,17 @@
 # - Zip layout is flat: modDesc.xml at the archive root (not nested in a folder).
 # - Zip filename matches the mod folder name: FS22_AutoDrive.zip
 # - Exclude repo/meta files that must not ship (.git, .github, README, etc.).
+# - On release, <version> in modDesc.xml is set from the release tag (zip only;
+#   the git tree on main is left unchanged).
 #
 # Usage:
-# 1. Bump <version> in modDesc.xml and merge to main.
-# 2. Create a GitHub Release whose tag equals that version (optional "v" prefix).
-# 3. This workflow builds the zip and uploads it to that release.
+# 1. Merge your changes to main.
+# 2. Publish a GitHub Release with the desired version tag (optional "v" prefix).
+# 3. This workflow writes that version into modDesc.xml, builds the zip, and
+#    uploads it to the release.
 #
-# Manual test: Actions → Release → Run workflow (artifact only, no release upload).
+# Manual test: Actions → Release → Run workflow (optional version input;
+# artifact only, no release upload).
 
 name: Release
 
@@ -20,6 +24,11 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to write into modDesc.xml (e.g. 2.0.1.9). Leave empty to keep the file as-is."
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -35,33 +44,74 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Read modDesc version
-        id: moddesc
+      - name: Resolve release version
+        id: version
         run: |
           set -euo pipefail
           if [[ ! -f modDesc.xml ]]; then
             echo "::error::modDesc.xml missing at repository root"
             exit 1
           fi
-          VERSION="$(sed -n 's/.*<version>\([^<]*\)<\/version>.*/\1/p' modDesc.xml | head -n1 | tr -d '[:space:]')"
-          if [[ -z "$VERSION" ]]; then
+
+          CURRENT="$(sed -n 's/.*<version>\([^<]*\)<\/version>.*/\1/p' modDesc.xml | head -n1 | tr -d '[:space:]')"
+          if [[ -z "$CURRENT" ]]; then
             echo "::error::Could not parse <version> from modDesc.xml"
             exit 1
           fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "modDesc version: $VERSION"
 
-      - name: Verify release tag matches modDesc version
-        if: github.event_name == 'release'
-        run: |
-          set -euo pipefail
-          TAG="${{ github.event.release.tag_name }}"
-          TAG_STRIPPED="${TAG#v}"
-          VERSION="${{ steps.moddesc.outputs.version }}"
-          if [[ "$TAG" != "$VERSION" && "$TAG_STRIPPED" != "$VERSION" ]]; then
-            echo "::error::Release tag '$TAG' must match modDesc.xml version '$VERSION' (optional leading v is OK)."
+          VERSION=""
+          if [[ "${{ github.event_name }}" == "release" ]]; then
+            TAG="${{ github.event.release.tag_name }}"
+            VERSION="${TAG#v}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            VERSION="${{ inputs.version }}"
+            VERSION="${VERSION#v}"
+          else
+            VERSION="$CURRENT"
+          fi
+
+          if [[ -z "$VERSION" ]]; then
+            echo "::error::Resolved version is empty"
             exit 1
           fi
+
+          echo "current=$CURRENT" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: $VERSION (modDesc was: $CURRENT)"
+
+      - name: Write version into modDesc.xml
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          CURRENT="${{ steps.version.outputs.current }}"
+
+          if [[ "$VERSION" == "$CURRENT" ]]; then
+            echo "modDesc.xml already at $VERSION — no change"
+            exit 0
+          fi
+
+          # Replace the first <version>...</version> only (Giants modDesc convention).
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          import re
+
+          path = Path("modDesc.xml")
+          text = path.read_text(encoding="utf-8")
+          version = os.environ["VERSION"]
+          new_text, count = re.subn(
+              r"(<version>)[^<]*(</version>)",
+              rf"\g<1>{version}\g<2>",
+              text,
+              count=1,
+          )
+          if count != 1:
+              raise SystemExit(f"Expected to replace exactly 1 <version> tag, replaced {count}")
+          path.write_text(new_text, encoding="utf-8")
+          print(f"Updated modDesc.xml version -> {version}")
+          PY
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
 
       - name: Build distribution zip
         run: |
@@ -82,8 +132,8 @@ jobs:
             -x "*Thumbs.db"
           echo "Created ${{ env.MOD_ZIP_NAME }} ($(wc -c < "${{ env.MOD_ZIP_NAME }}") bytes)"
           unzip -l "${{ env.MOD_ZIP_NAME }}" | head -n 40
-          unzip -l "${{ env.MOD_ZIP_NAME }}" | grep -q 'modDesc.xml' || {
-            echo "::error::modDesc.xml missing from zip root"
+          unzip -p "${{ env.MOD_ZIP_NAME }}" modDesc.xml | grep -E '<version>' || {
+            echo "::error::modDesc.xml / <version> missing from zip"
             exit 1
           }
 
