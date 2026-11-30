@@ -28,3 +28,12 @@ https://iwan1803.de/urls/tip
 ## Course Editor
 The course editor is now maintained by @KillBait and can be found here:
 https://github.com/KillBait/AutoDrive_Course_Editor
+
+## Releasing (this fork)
+Distribution zips are built by GitHub Actions — **no Lua minification** (readable scripts, same as upstream / ModHub practice).
+
+1. Set `<version>` in `modDesc.xml` and merge to `main`.
+2. Publish a GitHub Release whose tag equals that version (a leading `v` is OK).
+3. The [Release](.github/workflows/release.yml) workflow attaches `FS22_AutoDrive.zip` (flat layout: `modDesc.xml` at zip root).
+
+Manual dry-run: Actions → **Release** → Run workflow (uploads a zip artifact only).

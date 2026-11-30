@@ -1,0 +1,103 @@
+# Build a ModHub-style distribution zip and attach it to a GitHub Release.
+#
+# FS best practices followed here:
+# - Do NOT minify Lua (Giants loads scripts as-is; minification breaks stack
+#   traces, string patterns, and ModHub review; upstream AutoDrive ships readable Lua).
+# - Zip layout is flat: modDesc.xml at the archive root (not nested in a folder).
+# - Zip filename matches the mod folder name: FS22_AutoDrive.zip
+# - Exclude repo/meta files that must not ship (.git, .github, README, etc.).
+#
+# Usage:
+# 1. Bump <version> in modDesc.xml and merge to main.
+# 2. Create a GitHub Release whose tag equals that version (optional "v" prefix).
+# 3. This workflow builds the zip and uploads it to that release.
+#
+# Manual test: Actions → Release → Run workflow (artifact only, no release upload).
+
+name: Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  MOD_ZIP_NAME: FS22_AutoDrive.zip
+
+jobs:
+  build-zip:
+    name: Build mod zip
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read modDesc version
+        id: moddesc
+        run: |
+          set -euo pipefail
+          if [[ ! -f modDesc.xml ]]; then
+            echo "::error::modDesc.xml missing at repository root"
+            exit 1
+          fi
+          VERSION="$(sed -n 's/.*<version>\([^<]*\)<\/version>.*/\1/p' modDesc.xml | head -n1 | tr -d '[:space:]')"
+          if [[ -z "$VERSION" ]]; then
+            echo "::error::Could not parse <version> from modDesc.xml"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "modDesc version: $VERSION"
+
+      - name: Verify release tag matches modDesc version
+        if: github.event_name == 'release'
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.release.tag_name }}"
+          TAG_STRIPPED="${TAG#v}"
+          VERSION="${{ steps.moddesc.outputs.version }}"
+          if [[ "$TAG" != "$VERSION" && "$TAG_STRIPPED" != "$VERSION" ]]; then
+            echo "::error::Release tag '$TAG' must match modDesc.xml version '$VERSION' (optional leading v is OK)."
+            exit 1
+          fi
+
+      - name: Build distribution zip
+        run: |
+          set -euo pipefail
+          # Flat archive (modDesc.xml at zip root), matching Giants / ModHub layout.
+          zip -r "${{ env.MOD_ZIP_NAME }}" . \
+            -x "*.git*" \
+            -x "*.github/*" \
+            -x "*README*" \
+            -x "*.gitignore" \
+            -x "*.gitattributes" \
+            -x "*.vscode/*" \
+            -x "*.idea/*" \
+            -x "*LICENSE*" \
+            -x "*.md" \
+            -x "*FS22_AutoDrive.zip" \
+            -x "*.DS_Store" \
+            -x "*Thumbs.db"
+          echo "Created ${{ env.MOD_ZIP_NAME }} ($(wc -c < "${{ env.MOD_ZIP_NAME }}") bytes)"
+          unzip -l "${{ env.MOD_ZIP_NAME }}" | head -n 40
+          unzip -l "${{ env.MOD_ZIP_NAME }}" | grep -q 'modDesc.xml' || {
+            echo "::error::modDesc.xml missing from zip root"
+            exit 1
+          }
+
+      - name: Upload zip as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.MOD_ZIP_NAME }}
+          path: ${{ env.MOD_ZIP_NAME }}
+          if-no-files-found: error
+
+      - name: Attach zip to GitHub Release
+        if: github.event_name == 'release'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release upload "${{ github.event.release.tag_name }}" "${{ env.MOD_ZIP_NAME }}" --clobber
