@@ -38,9 +38,13 @@ function CatchCombinePipeTask:setUp()
     CatchCombinePipeTask.debugMsg(self.vehicle, "CatchCombinePipeTask:setUp()")
     local angleToCombineHeading = self.vehicle.ad.modes[AutoDrive.MODE_UNLOAD]:getAngleToCombineHeading()
     local angleToCombine = self.vehicle.ad.modes[AutoDrive.MODE_UNLOAD]:getAngleToCombine()
+    local dist = AutoDrive.getDistanceBetween(self.vehicle, self.combine)
 
-    if angleToCombineHeading < 35 and angleToCombine < 90 and AutoDrive.getDistanceBetween(self.vehicle, self.combine) < 60
-        and not self.combine.ad.isFixedPipeChopper then
+    -- When already beside the combine, angle-to-center is often ~90°, so the old <90 check
+    -- forced a pointless pathfinder detour away from the pipe.
+    local headingOk = angleToCombineHeading < 35
+    local angleOk = angleToCombine < 90 or (dist < 20 and angleToCombine < 135)
+    if headingOk and angleOk and dist < 60 and not self.combine.ad.isFixedPipeChopper then
         self:finished()
     end
     self.trailers, _ = AutoDrive.getAllUnits(self.vehicle)
@@ -134,7 +138,8 @@ function CatchCombinePipeTask:update(dt)
                 local angleToCombine = self.vehicle.ad.modes[AutoDrive.MODE_UNLOAD]:getAngleToCombineHeading()
                 local isCorrectSide = self.vehicle.ad.modes[AutoDrive.MODE_UNLOAD]:isUnloaderOnCorrectSide()
 
-                if angleToCombine < 35 and AutoDrive.getDistanceBetween(self.vehicle, self.combine) < 80 and isCorrectSide then
+                local dist = AutoDrive.getDistanceBetween(self.vehicle, self.combine)
+                if angleToCombine < 35 and dist < 80 and isCorrectSide then
                     CatchCombinePipeTask.debugMsg(self.vehicle, "CatchCombinePipeTask:update - STATE_DRIVING -> STATE_FINISHED")
                     self.state = CatchCombinePipeTask.STATE_FINISHED
                     return
